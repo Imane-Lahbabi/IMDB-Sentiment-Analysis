@@ -1,0 +1,36 @@
+============================================================
+MODEL EVALUATION METRICS
+============================================================
+
+FINAL ACCURACIES:
+  Training Accuracy:   0.7694 (76.94%)
+  Validation Accuracy: 0.7707 (77.07%)
+  Test Accuracy:       0.7679 (76.79%)
+
+FINAL LOSSES:
+  Training Loss:       0.4809
+  Validation Loss:     0.4740
+
+CONFUSION MATRIX:
+                Predicted Negative  Predicted Positive
+  Actual Negative        3802               1138
+  Actual Positive        1164               3813
+
+DETAILED METRICS:
+  True Negatives (TN):  3802
+  False Positives (FP): 1138
+  False Negatives (FN): 1164
+  True Positives (TP):  3813
+
+  Precision: 0.7701
+  Recall:    0.7661
+  F1-Score:  0.7681
+
+MODEL CONFIGURATION:
+  Input Features:  2 (VADER + TextBlob)
+  Hidden Neurons:  16
+  Epochs:          100
+  Learning Rate:   0.1
+  Batch Size:      32
+  Loss Function:   Binary Cross-Entropy
+  Activation:      ReLU (hidden), Sigmoid (output)

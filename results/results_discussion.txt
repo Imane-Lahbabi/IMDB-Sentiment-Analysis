@@ -1,0 +1,82 @@
+============================================================
+RESULTS DISCUSSION AND ANALYSIS
+============================================================
+
+1. MODEL PERFORMANCE OVERVIEW
+------------------------------------------------------------
+The MLP model achieved a test accuracy of 0.7679 (76.79%), which is reasonable for a simple
+lexicon-based sentiment analysis approach. The model successfully
+learned to classify movie reviews as positive or negative using
+only two features: VADER and TextBlob sentiment scores.
+
+2. TRAINING OBSERVATIONS
+------------------------------------------------------------
+- Training converged smoothly over 100 epochs
+- Final training accuracy: 0.7694
+- Final validation accuracy: 0.7707
+- The small gap between training and validation accuracy
+  suggests the model is not overfitting
+
+3. CONFUSION MATRIX ANALYSIS
+------------------------------------------------------------
+- True Negatives:  3802 (correctly identified negative reviews)
+- True Positives:  3813 (correctly identified positive reviews)
+- False Positives: 1138 (negative reviews misclassified as positive)
+- False Negatives: 1164 (positive reviews misclassified as negative)
+
+The model shows balanced performance across both classes with
+similar error rates for positive and negative reviews.
+
+4. LIMITATIONS OF THE APPROACH
+------------------------------------------------------------
+- Lexicon-based features are simplistic and cannot capture:
+  * Sarcasm: 'This movie was just great' (sarcastic)
+  * Context: 'Not bad' is positive but has negative words
+  * Negation: 'Not good' vs 'good'
+  * Complex sentence structures
+
+- Only sentence-level polarity is used, losing detailed
+  word-level sentiment information
+
+5. WHY ~70% ACCURACY IS EXPECTED
+------------------------------------------------------------
+With only two simple features (VADER and TextBlob scores),
+the model has limited information to make predictions.
+This accuracy is actually good considering:
+- We used only 2 features (vs thousands in typical NLP models)
+- No word embeddings or deep learning features
+- No consideration of word order or context
+
+6. POTENTIAL IMPROVEMENTS
+------------------------------------------------------------
+To improve the model's performance, we could:
+
+a) Feature Engineering:
+   - Add review length as a feature
+   - Include exclamation/question mark counts
+   - Add capital letter ratio
+   - Extract keyword features
+
+b) Model Architecture:
+   - Add more hidden layers (deeper network)
+   - Increase number of neurons per layer
+   - Try different activation functions
+   - Add dropout for regularization
+
+c) Advanced Approaches:
+   - Use word embeddings (Word2Vec, GloVe)
+   - Implement LSTM or Transformer models
+   - Use pre-trained models (BERT, RoBERTa)
+
+7. CONCLUSION
+------------------------------------------------------------
+This assignment successfully demonstrates:
+Building an MLP from scratch using NumPy
+Implementing gradient descent optimization
+Feature extraction using sentiment lexicons
+Proper train/validation/test split methodology
+Model evaluation using multiple metrics
+
+The results confirm that while lexicon-based features provide
+a reasonable baseline, more sophisticated approaches are needed
+for production-level sentiment analysis systems.
