@@ -1,0 +1,18 @@
+{
+  "hello": {"id": 0, "arabic": "مرحبا", "english": "Hello", "category": "Greeting"},
+  "goodbye": {"id": 1, "arabic": "مع السلامة", "english": "Goodbye", "category": "Greeting"},
+  "thank_you": {"id": 2, "arabic": "شكرا", "english": "Thank you", "category": "Greeting"},
+  "please": {"id": 3, "arabic": "من فضلك", "english": "Please", "category": "Greeting"},
+  "yes": {"id": 4, "arabic": "نعم", "english": "Yes", "category": "Response"},
+  "no": {"id": 5, "arabic": "لا", "english": "No", "category": "Response"},
+  "help": {"id": 6, "arabic": "مساعدة", "english": "Help", "category": "Action"},
+  "water": {"id": 7, "arabic": "ماء", "english": "Water", "category": "Noun"},
+  "eat": {"id": 8, "arabic": "أكل", "english": "Eat", "category": "Action"},
+  "family": {"id": 9, "arabic": "عائلة", "english": "Family", "category": "Noun"},
+  "friend": {"id": 10, "arabic": "صديق", "english": "Friend", "category": "Noun"},
+  "i_me": {"id": 11, "arabic": "أنا", "english": "I/Me", "category": "Pronoun"},
+  "you": {"id": 12, "arabic": "أنت", "english": "You", "category": "Pronoun"},
+  "love": {"id": 13, "arabic": "حب", "english": "Love", "category": "Emotion"},
+  "sorry": {"id": 14, "arabic": "آسف", "english": "Sorry", "category": "Greeting"},
+  "idle": {"id": 15, "arabic": "(لا إشارة)", "english": "No sign", "category": "Neutral"}
+}
