@@ -45,6 +45,7 @@ class SignLanguageInference:
         labels_path="data/labels.json",
         ema_alpha=0.6,
         device=None,
+        crop=False,
     ):
         self.device = device or get_device()
         self.backbone_name = backbone
@@ -55,6 +56,14 @@ class SignLanguageInference:
         # Load CNN backbone (frozen)
         self.cnn, _ = get_backbone(backbone, self.device)
         self.transform = get_transform(augment=False)
+
+        # Optional MediaPipe SignerCropper. Streaming mode (static_image_mode=False)
+        # is faster and smoother for real-time webcam input.
+        self.cropper = None
+        if crop:
+            from src.cropping import SignerCropper
+
+            self.cropper = SignerCropper(static_image_mode=False)
 
         # Load temporal model
         self.model = create_model(model_type, self.feature_dim, self.num_classes)
@@ -80,6 +89,8 @@ class SignLanguageInference:
         tensors = []
         for frame in frames:
             if frame.shape[2] == 3 and frame.dtype == np.uint8:
+                if self.cropper is not None:
+                    frame = self.cropper.crop(frame)  # crop while still BGR
                 frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             tensor = self.transform(frame)
             tensors.append(tensor)
@@ -178,6 +189,47 @@ class SignLanguageInference:
             result["english"] = None
 
         return result
+
+    @torch.no_grad()
+    def extract_single_frame_features(self, frame):
+        """Extract CNN features from a single BGR frame.
+
+        Args:
+            frame: numpy array (H, W, 3) in BGR format.
+
+        Returns:
+            numpy array of shape (feature_dim,).
+        """
+        if self.cropper is not None:
+            frame = self.cropper.crop(frame)
+        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        tensor = self.transform(frame_rgb).unsqueeze(0).to(self.device)
+        features = self.cnn(tensor).cpu().numpy()[0]
+        return features
+
+    @torch.no_grad()
+    def predict_from_feature_sequence(self, feature_list, threshold=0.5, use_ema=True):
+        """Predict from a list/deque of per-frame feature vectors.
+
+        Args:
+            feature_list: Iterable of numpy arrays, each shape (feature_dim,).
+                          Must have at least 1 element; padded to 30 if shorter.
+            threshold: Confidence threshold.
+            use_ema: Whether to apply EMA smoothing.
+
+        Returns:
+            Same dict format as predict().
+        """
+        features = np.stack(list(feature_list))
+
+        # Pad to FRAMES_PER_SAMPLE if needed
+        if len(features) < FRAMES_PER_SAMPLE:
+            pad = np.tile(features[-1:], (FRAMES_PER_SAMPLE - len(features), 1))
+            features = np.concatenate([features, pad], axis=0)
+        elif len(features) > FRAMES_PER_SAMPLE:
+            features = features[:FRAMES_PER_SAMPLE]
+
+        return self.predict_from_features(features, threshold=threshold, use_ema=use_ema)
 
     def reset_ema(self):
         """Reset the EMA smoother."""

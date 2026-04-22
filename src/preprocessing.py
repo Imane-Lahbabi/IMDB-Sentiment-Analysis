@@ -52,12 +52,14 @@ def get_backbone(backbone_name, device):
     return model, feature_dim
 
 
-def load_sample_frames(sample_dir, transform):
+def load_sample_frames(sample_dir, transform, cropper=None):
     """Load and transform frames from a sample directory.
 
     Args:
         sample_dir: Path to directory containing frame_XX.jpg files.
         transform: Torchvision transform to apply.
+        cropper: Optional SignerCropper instance applied BEFORE transform()
+            so the CNN sees the signer instead of the background.
 
     Returns:
         Tensor of shape (num_frames, 3, H, W) or None if loading fails.
@@ -75,6 +77,8 @@ def load_sample_frames(sample_dir, transform):
         frame = cv2.imread(path)
         if frame is None:
             continue
+        if cropper is not None:
+            frame = cropper.crop(frame)  # crop BEFORE color conversion + transform
         frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         tensor = transform(frame)
         frames.append(tensor)
@@ -118,6 +122,7 @@ def extract_all_features(
     output_dir="data/features",
     backbone_name="resnet18",
     augment=False,
+    crop=False,
 ):
     """Extract features from all collected samples.
 
@@ -126,6 +131,8 @@ def extract_all_features(
         output_dir: Root directory for saving extracted features.
         backbone_name: CNN backbone to use.
         augment: Whether to apply data augmentation.
+        crop: If True, run frames through MediaPipe Holistic SignerCropper
+            before the CNN. Removes background, helps reduce overfitting.
     """
     device = get_device()
     print(f"Using device: {device}")
@@ -137,45 +144,67 @@ def extract_all_features(
     backbone_dir = os.path.join(output_dir, backbone_name)
     os.makedirs(backbone_dir, exist_ok=True)
 
+    cropper = None
+    if crop:
+        from src.cropping import SignerCropper
+
+        cropper = SignerCropper(static_image_mode=True)
+        print("SignerCropper enabled (MediaPipe Holistic, static_image_mode=True)")
+
     labels, _, _ = load_labels()
     total_extracted = 0
 
-    for label_name in sorted(os.listdir(raw_dir)):
-        label_path = os.path.join(raw_dir, label_name)
-        if not os.path.isdir(label_path):
-            continue
-        if label_name not in labels:
-            print(f"Warning: Skipping unknown label '{label_name}'")
-            continue
+    try:
+        for label_name in sorted(os.listdir(raw_dir)):
+            label_path = os.path.join(raw_dir, label_name)
+            if not os.path.isdir(label_path):
+                continue
+            if label_name not in labels:
+                print(f"Warning: Skipping unknown label '{label_name}'")
+                continue
 
-        # Create output directory for this label
-        label_output = os.path.join(backbone_dir, label_name)
-        os.makedirs(label_output, exist_ok=True)
+            # Create output directory for this label
+            label_output = os.path.join(backbone_dir, label_name)
+            os.makedirs(label_output, exist_ok=True)
 
-        sample_dirs = sorted([
-            d for d in os.listdir(label_path)
-            if os.path.isdir(os.path.join(label_path, d))
-        ])
+            sample_dirs = sorted([
+                d for d in os.listdir(label_path)
+                if os.path.isdir(os.path.join(label_path, d))
+            ])
 
-        print(f"\nProcessing '{label_name}': {len(sample_dirs)} samples")
+            print(f"\nProcessing '{label_name}': {len(sample_dirs)} samples")
 
-        for sample_name in tqdm(sample_dirs, desc=f"  {label_name}"):
-            sample_path = os.path.join(label_path, sample_name)
-            output_path = os.path.join(label_output, f"{sample_name}.npy")
+            for sample_name in tqdm(sample_dirs, desc=f"  {label_name}"):
+                sample_path = os.path.join(label_path, sample_name)
+                output_path = os.path.join(label_output, f"{sample_name}.npy")
 
-            # Skip if already extracted
-            if os.path.exists(output_path) and not augment:
+                # Skip if already extracted (unless we're augmenting or cropping,
+                # in which case we want fresh outputs).
+                if os.path.exists(output_path) and not augment and not crop:
+                    total_extracted += 1
+                    continue
+
+                frames = load_sample_frames(sample_path, transform, cropper=cropper)
+                if frames is None:
+                    print(f"  Warning: Failed to load frames from {sample_path}")
+                    continue
+
+                features = extract_features_batch(model, frames, device)
+                np.save(output_path, features)
                 total_extracted += 1
-                continue
-
-            frames = load_sample_frames(sample_path, transform)
-            if frames is None:
-                print(f"  Warning: Failed to load frames from {sample_path}")
-                continue
-
-            features = extract_features_batch(model, frames, device)
-            np.save(output_path, features)
-            total_extracted += 1
+    finally:
+        if cropper is not None:
+            fallback = cropper.fallback_rate()
+            print(
+                f"\nSignerCropper fallback rate: {fallback:.2%} "
+                f"({cropper.fallback_count}/{cropper.total_count} frames uncropped)"
+            )
+            if fallback > 0.05:
+                print(
+                    f"WARNING: fallback rate {fallback:.2%} exceeds 5%. "
+                    "Check lighting or signer framing — many frames were processed without cropping."
+                )
+            cropper.close()
 
     print(f"\nDone! Extracted features for {total_extracted} samples")
     print(f"Saved to: {backbone_dir}")
@@ -194,6 +223,10 @@ def main():
         help="Apply data augmentation during feature extraction",
     )
     parser.add_argument(
+        "--crop", action="store_true",
+        help="Run frames through MediaPipe Holistic SignerCropper before CNN",
+    )
+    parser.add_argument(
         "--raw_dir", type=str, default="data/raw",
         help="Raw data directory (default: data/raw)",
     )
@@ -208,6 +241,7 @@ def main():
         output_dir=args.output_dir,
         backbone_name=args.backbone,
         augment=args.augment,
+        crop=args.crop,
     )
 
 

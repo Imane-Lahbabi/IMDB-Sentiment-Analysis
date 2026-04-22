@@ -89,6 +89,12 @@ if "chat_messages" not in st.session_state:
     st.session_state.chat_messages = []
 if "last_prediction" not in st.session_state:
     st.session_state.last_prediction = None
+# Rolling frame buffers — each captured frame is appended so the model
+# sees a genuine temporal sequence rather than one frame duplicated 30x.
+if "translator_frame_buffer" not in st.session_state:
+    st.session_state.translator_frame_buffer = []
+if "conversation_frame_buffer" not in st.session_state:
+    st.session_state.conversation_frame_buffer = []
 
 
 # ---- Sidebar ----
@@ -138,8 +144,11 @@ with tab1:
 
     with col_cam:
         st.subheader("Camera Feed")
+        if st.button("Reset frame buffer", key="reset_translator"):
+            st.session_state.translator_frame_buffer = []
+            st.rerun()
         camera_input = st.camera_input(
-            "Show a sign to the camera",
+            "Capture frames one by one to build a 30-frame sign sequence",
             key="translator_camera",
         )
 
@@ -148,16 +157,30 @@ with tab1:
             file_bytes = np.asarray(bytearray(camera_input.read()), dtype=np.uint8)
             frame = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
 
-            if frame is not None and api_status:
-                # For single-frame capture, duplicate to fill 30 frames
-                # In production, you'd buffer 30 frames from a video stream
-                frames = [frame] * FRAMES_PER_SAMPLE
-                result = send_prediction_request(
-                    frames, threshold=threshold, use_ema=use_ema
+            if frame is not None:
+                # Append to rolling buffer and keep the last 30 frames.
+                # Each shutter press adds one frame, so after 30 captures
+                # the model sees genuine temporal variation.
+                st.session_state.translator_frame_buffer.append(frame)
+                st.session_state.translator_frame_buffer = (
+                    st.session_state.translator_frame_buffer[-FRAMES_PER_SAMPLE:]
                 )
 
-                if result:
-                    st.session_state.last_prediction = result
+                buf = st.session_state.translator_frame_buffer
+                buf_len = len(buf)
+                st.caption(f"Frame buffer: {buf_len}/{FRAMES_PER_SAMPLE}")
+
+                if api_status and buf_len == FRAMES_PER_SAMPLE:
+                    result = send_prediction_request(
+                        buf, threshold=threshold, use_ema=use_ema
+                    )
+                    if result:
+                        st.session_state.last_prediction = result
+                elif buf_len < FRAMES_PER_SAMPLE:
+                    st.info(
+                        f"Capture {FRAMES_PER_SAMPLE - buf_len} more frame(s) "
+                        "to fill the sequence before predicting."
+                    )
 
     with col_result:
         st.subheader("Prediction")
@@ -209,15 +232,27 @@ with tab2:
             key="conversation_camera",
         )
 
-        if camera_conv is not None and api_status:
+        if camera_conv is not None:
             file_bytes = np.asarray(bytearray(camera_conv.read()), dtype=np.uint8)
             frame = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
 
             if frame is not None:
-                frames = [frame] * FRAMES_PER_SAMPLE
-                result = send_prediction_request(
-                    frames, threshold=threshold, use_ema=use_ema
+                st.session_state.conversation_frame_buffer.append(frame)
+                st.session_state.conversation_frame_buffer = (
+                    st.session_state.conversation_frame_buffer[-FRAMES_PER_SAMPLE:]
                 )
+
+                buf = st.session_state.conversation_frame_buffer
+                buf_len = len(buf)
+                st.caption(f"Frame buffer: {buf_len}/{FRAMES_PER_SAMPLE}")
+
+                result = None
+                if api_status and buf_len == FRAMES_PER_SAMPLE:
+                    result = send_prediction_request(
+                        buf, threshold=threshold, use_ema=use_ema
+                    )
+                elif buf_len < FRAMES_PER_SAMPLE:
+                    st.info(f"Capture {FRAMES_PER_SAMPLE - buf_len} more frame(s) to predict.")
 
                 if result and result.get("class_id") is not None:
                     msg = f"{result['arabic']} - {result['english']}"

@@ -15,6 +15,8 @@ import base64
 import io
 import json
 import os
+import signal
+import sys
 import time
 
 import cv2
@@ -73,6 +75,11 @@ async def health_check():
 @app.post("/predict", response_model=PredictionResponse)
 async def predict(request: PredictionRequest):
     """Predict sign from a sequence of base64-encoded frames."""
+    if engine is None:
+        return PredictionResponse(
+            class_id=None, sign_name=None, arabic=None, english=None,
+            confidence=0.0, latency_ms=0.0,
+        )
     start = time.perf_counter()
 
     # Decode frames
@@ -198,19 +205,37 @@ def main():
 
     # Initialize inference engine
     print("Loading model...")
-    engine = SignLanguageInference(
-        model_path=args.model_path,
-        backbone=args.backbone,
-        model_type=args.model_type,
-    )
-    print(f"Model loaded on {engine.device}")
+    try:
+        engine = SignLanguageInference(
+            model_path=args.model_path,
+            backbone=args.backbone,
+            model_type=args.model_type,
+        )
+        print(f"Model loaded on {engine.device}")
+    except FileNotFoundError:
+        print(f"ERROR: Model file not found: {args.model_path}")
+        print("Train a model first with:  python -m src.train")
+        sys.exit(1)
+    except Exception as exc:
+        print(f"ERROR: Failed to load model: {exc}")
+        sys.exit(1)
 
     # Setup ngrok if token provided (for Colab)
     if args.ngrok_token:
         setup_ngrok(args.port, args.ngrok_token)
 
     # Run server
-    uvicorn.run(app, host=args.host, port=args.port)
+    print(f"\nStarting server on http://{args.host}:{args.port}")
+    print(f"API docs: http://localhost:{args.port}/docs")
+    print(f"Health check: http://localhost:{args.port}/health")
+    print("Press Ctrl+C to stop.\n")
+
+    # Fix for Windows: use SelectorEventLoop to avoid ProactorEventLoop signal bug
+    if sys.platform == "win32":
+        import asyncio
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 
 
 if __name__ == "__main__":

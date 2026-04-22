@@ -19,7 +19,7 @@ class TestLabels:
         assert "hello" in labels
         assert "idle" in labels
         assert labels["hello"]["id"] == 0
-        assert labels["hello"]["arabic"] == "مرحبا"
+        assert labels["hello"]["arabic"] == "سلام"
         assert labels["hello"]["english"] == "Hello"
 
     def test_id_to_name_mapping(self):

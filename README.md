@@ -8,11 +8,14 @@ Real-time Arabic Sign Language recognition system that translates sign language 
 - **Bidirectional Conversation**: Split-screen interface for deaf (sign) and hearing (speech) communication
 - **Sign Dictionary**: Reference guide for all supported signs
 - **Ablation Studies**: Compare ResNet18 vs EfficientNet-B0, BiLSTM vs Transformer, frozen vs fine-tuned CNN
+- **Anti-Overfitting Pipeline**: AdamW + label smoothing + train-time feature augmentation + MediaPipe Holistic signer cropping to fight memorization on a small single-signer dataset
+- **Live OpenCV Demo**: Standalone real-time predictor (`src/realtime.py`) with Arabic text overlay rendered correctly via arabic-reshaper + python-bidi + Pillow
 
 ## Architecture
 
 ```
 Camera (1280x720) → Frame Sampling (30 frames)
+    → MediaPipe Holistic SignerCropper (optional, removes background)
     → Frozen CNN (ResNet18 / EfficientNet-B0)
     → BiLSTM / Transformer Encoder
     → Classification (15 signs + idle)
@@ -116,9 +119,15 @@ python -m src.preprocessing --backbone efficientnet
 
 # With data augmentation
 python -m src.preprocessing --backbone resnet18 --augment
+
+# With MediaPipe Holistic signer cropping (recommended for small datasets)
+python -m src.preprocessing --backbone resnet18 --crop \
+    --output_dir data/features_cropped
 ```
 
 Features are saved as `.npy` files in `data/features/<backbone>/`.
+
+**`--crop` flag (anti-overfitting):** Routes every frame through a MediaPipe Holistic `SignerCropper` that detects the signer's hands+upper body and crops to that region before the CNN. This removes background scarves, walls, and lighting that the model would otherwise memorize. The script reports a fallback rate at the end — if it's > 5%, lower `min_detection_confidence` in `src/cropping.py`. The cropper must also be enabled at inference time (`src/realtime.py --crop`) so the model sees the same distribution it was trained on.
 
 ### Step 3: Train the Model
 
@@ -127,7 +136,13 @@ Train the temporal model (BiLSTM or Transformer) on the extracted features using
 **Option A: Train locally**
 ```bash
 # Train BiLSTM with ResNet18 features (primary experiment)
+# Defaults: AdamW weight_decay=1e-4, label_smoothing=0.1, min_delta=0.002,
+# train_augment=True (per-epoch feature aug), BiLSTM dropout=0.5
 python -m src.train --backbone resnet18 --model_type bilstm --num_epochs 100
+
+# Train on cropped features (after running preprocessing with --crop)
+python -m src.train --backbone resnet18 --model_type bilstm \
+    --features_dir data/features_cropped/resnet18
 
 # Train Transformer with ResNet18 features (ablation)
 python -m src.train --backbone resnet18 --model_type transformer --num_epochs 100
@@ -135,10 +150,23 @@ python -m src.train --backbone resnet18 --model_type transformer --num_epochs 10
 # Train BiLSTM with EfficientNet features (ablation)
 python -m src.train --backbone efficientnet --model_type bilstm --num_epochs 100
 
+# Disable train-time feature augmentation (clean baseline for comparison)
+python -m src.train --backbone resnet18 --model_type bilstm --no_train_augment
+
 # Custom hyperparameters
 python -m src.train --backbone resnet18 --model_type bilstm \
-    --num_epochs 150 --batch_size 16 --lr 0.0005 --patience 15
+    --num_epochs 150 --batch_size 16 --lr 0.0005 --patience 15 \
+    --weight_decay 1e-4 --label_smoothing 0.1 --min_delta 0.002
 ```
+
+**Anti-overfitting flags (all on by default):**
+| Flag | Default | Purpose |
+|------|---------|---------|
+| `--weight_decay` | `1e-4` | AdamW L2 regularization |
+| `--label_smoothing` | `0.1` | Soften CrossEntropyLoss targets |
+| `--min_delta` | `0.002` | Early-stopping ignores noisy gains |
+| `--train_augment` / `--no_train_augment` | `True` | Per-epoch feature noise + temporal masking + frame dropout |
+| `--features_dir` | `data/features/<backbone>` | Point at `data/features_cropped/<backbone>` after running preprocessing with `--crop` |
 
 **Option B: Train on Google Colab (recommended for GPU)**
 1. Upload your `data/features/` folder to Google Drive
@@ -174,7 +202,35 @@ Results are saved to `results/`:
 - `training_curves.png` — per-fold accuracy chart
 - `ablation_results.json` — experiment comparison
 
-### Step 5: Run the Inference Server
+### Step 5: Run the Real-Time Webcam Demo
+
+The simplest way to test the trained model end-to-end. Opens an OpenCV window with your webcam, runs sliding-window prediction, and renders the predicted Arabic text directly on the live feed.
+
+```bash
+# Basic real-time demo
+python -m src.realtime --model_path models/best_model_fold0.pth
+
+# With cropping (REQUIRED if the model was trained on cropped features)
+python -m src.realtime --model_path models/best_model_fold0.pth --crop
+
+# Tune confidence threshold and Arabic font
+python -m src.realtime --model_path models/best_model_fold0.pth \
+    --threshold 0.5 --font C:/Windows/Fonts/arial.ttf
+```
+
+**How it works:**
+- Per-frame CNN features are extracted as each webcam frame arrives (no batching → no latency spikes)
+- A rolling deque of 30 features is maintained; the BiLSTM runs every 5 new frames (~0.5s updates)
+- Arabic text is correctly shaped (`arabic-reshaper` joins letters, `python-bidi` reorders RTL) and rendered with Pillow once per prediction change, then alpha-blitted onto frames as a cached BGRA image
+
+**Controls in the OpenCV window:**
+- `q` — quit
+- `r` — reset EMA smoother and clear the buffer
+- `t` — cycle confidence threshold (0.3 / 0.5 / 0.7)
+
+> **Important:** the `--crop` flag here MUST match the flag used at training time. If you trained on `data/features_cropped`, run real-time with `--crop`. Otherwise the model sees a different distribution at inference time and accuracy collapses.
+
+### Step 6: Run the Inference Server (Optional)
 
 Start the FastAPI server that serves model predictions.
 
@@ -204,7 +260,7 @@ The server exposes:
 - `WS /ws/predict` — WebSocket for streaming
 - `GET /health` — health check
 
-### Step 6: Launch the Web App
+### Step 7: Launch the Streamlit Web App (Optional)
 
 Start the Streamlit web interface.
 
@@ -225,7 +281,7 @@ The app opens in your browser with three tabs:
 
 3. **Dictionary** — Browse all 15 supported signs with Arabic/English names and descriptions.
 
-### Step 7: Benchmark Inference Latency
+### Step 8: Benchmark Inference Latency
 
 ```bash
 python -m src.inference \
@@ -256,12 +312,14 @@ python -m pytest tests/ -v
 │   └── features/                   # Extracted CNN features (gitignored)
 ├── src/
 │   ├── data_collection.py          # Webcam recording script
-│   ├── preprocessing.py            # CNN feature extraction
-│   ├── dataset.py                  # PyTorch Dataset + K-fold splits
+│   ├── preprocessing.py            # CNN feature extraction (--augment, --crop)
+│   ├── dataset.py                  # PyTorch Dataset + K-fold + train-time feature aug
 │   ├── model.py                    # BiLSTM & Transformer classifiers
-│   ├── train.py                    # Training with 5-fold CV
+│   ├── train.py                    # Training: AdamW + label smoothing + 5-fold CV
 │   ├── evaluate.py                 # Metrics & ablation analysis
-│   ├── inference.py                # End-to-end inference engine
+│   ├── inference.py                # End-to-end inference engine (per-frame extraction)
+│   ├── realtime.py                 # Live OpenCV webcam demo with Arabic overlay
+│   ├── cropping.py                 # MediaPipe Holistic SignerCropper
 │   └── utils.py                    # Shared helpers
 ├── app/
 │   ├── streamlit_app.py            # Web interface (3 tabs)
@@ -288,8 +346,11 @@ python -m pytest tests/ -v
 | CNN Backbone | ResNet18, EfficientNet-B0 |
 | Temporal Model | BiLSTM, Transformer Encoder |
 | Computer Vision | OpenCV |
-| Web Interface | Streamlit |
-| API Server | FastAPI, WebSocket |
+| Signer Detection | MediaPipe Holistic (pose + hand landmarks) |
+| Arabic Text Rendering | Pillow, arabic-reshaper, python-bidi |
+| Live Demo | OpenCV window (`src/realtime.py`) |
+| Web Interface | Streamlit (optional) |
+| API Server | FastAPI, WebSocket (optional) |
 | Speech-to-Text | Browser Web Speech API |
 | Training Monitor | TensorBoard |
 | GPU Training | Google Colab / Kaggle |

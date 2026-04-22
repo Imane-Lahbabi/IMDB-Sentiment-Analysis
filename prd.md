@@ -53,17 +53,34 @@ Real-time Streamlit Web Interface
 **Feature Extraction**
 - Pretrained CNN (ResNet18 or EfficientNet-B0) used as a frozen feature extractor
 - Extract features once per frame, save to `.npy` files for fast training iteration
+- Per-frame feature extraction at inference time for low-latency sliding window prediction
 - No horizontal flip augmentation (flipping changes sign meaning)
+
+**Signer Cropping (`src/cropping.py`)**
+- `SignerCropper` wraps MediaPipe Holistic (pose + left hand + right hand landmarks)
+- Detects the signer's hands+upper-body bounding box per frame and crops to it before the CNN
+- Removes background (scarves, walls, lighting) so the CNN cannot memorize scene details — the dominant source of overfitting on a small single-signer dataset
+- Used in both training (`src/preprocessing.py --crop`) and inference (`src/realtime.py --crop`, `src/inference.py`) so the train and test distributions match
+- Falls back to the uncropped frame on detection failure (no samples are silently dropped)
 
 **Temporal Model**
 - Primary: Bidirectional LSTM processes the sequence of CNN features across 30 frames
 - Ablation: PyTorch `nn.TransformerEncoder` as an alternative temporal model
 - Output: classification over 10-15 sign classes + 1 idle class
 
-**Inference Server**
+**Real-Time Prediction (`src/realtime.py`)**
+- OpenCV-based live webcam interface with Arabic text overlay
+- Per-frame CNN feature extraction spread across time (not batched) for smooth video
+- Sliding window of 30 features with prediction every 5 new frames (~0.5s updates)
+- Arabic text rendered correctly via arabic-reshaper + python-bidi + Pillow
+- Pre-rendered text images cached and alpha-blitted for zero PIL overhead per frame
+- EMA smoothing, adjustable confidence threshold, FPS/latency display
+
+**Inference Server (Optional)**
 - FastAPI application running on Google Colab
 - Exposed to the internet via ngrok tunnel
 - Receives frame features, runs model inference, returns predictions
+- Alternative to local real-time inference for GPU acceleration
 
 **Web Interface**
 - Streamlit application running locally
@@ -105,10 +122,22 @@ Real-time Streamlit Web Interface
 | - | (idle) | No sign | Neutral |
 
 ### 3.3 Data Augmentation
+
+**Frame-level (during feature extraction, `src/preprocessing.py --augment`):**
 - Random crop and resize
 - Color jitter (brightness, contrast, saturation)
 - Random rotation (small angles, ±15 degrees)
 - **No horizontal flip** (flipping left/right changes the meaning of signs)
+
+**Train-time feature-level (per epoch in `SignLanguageDataset`, train Subset only):**
+- Gaussian noise injection scaled by feature std
+- Temporal frame masking (10–20% of frames zeroed)
+- Temporal frame dropout (drop 2–4 frames + repeat neighbors)
+
+These run on the cached `.npy` features each epoch, so they give the model fresh views without re-running the CNN — directly attacks overfitting on a small dataset.
+
+**Preprocessing-level (`src/preprocessing.py --crop`):**
+- MediaPipe Holistic SignerCropper restricts every frame to the signer's hands+upper body before the CNN, eliminating background-driven overfitting. See Section 2.2.
 
 ### 3.4 Data Split
 - **5-fold cross-validation** for robust evaluation
@@ -140,18 +169,26 @@ Input: (batch_size, 30, feature_dim)
     |
 LayerNorm
     |
-Bidirectional LSTM (hidden_size=128, num_layers=2, dropout=0.3)
+Bidirectional LSTM (hidden_size=128, num_layers=2, dropout=0.5)
     |
 Final hidden state concatenation -> 256-dim vector
     |
-Dropout(0.3)
+Dropout(0.5)
     |
 Linear(256, 128) + ReLU + Dropout(0.2)
     |
 Linear(128, num_classes)
     |
-CrossEntropyLoss (training) / Softmax (inference)
+CrossEntropyLoss with label_smoothing=0.1 (training) / Softmax (inference)
 ```
+
+**Regularization recipe (anti-overfitting):**
+- AdamW optimizer with `weight_decay=1e-4` (replaces plain Adam)
+- `CrossEntropyLoss(label_smoothing=0.1)` to discourage overconfident predictions
+- BiLSTM dropout bumped from 0.3 → 0.5
+- Early stopping with `min_delta=0.002` to ignore noisy gains
+- Train-time feature-level augmentation in `SignLanguageDataset` (applied per epoch on the train Subset only): Gaussian noise scaled by feature std, temporal frame masking (10–20% of frames zeroed), temporal frame dropout (drop 2–4 frames + repeat neighbors)
+- MediaPipe Holistic `SignerCropper` preprocessing crops each frame to the signer's hands+upper body before the CNN, removing background scarves/walls/lighting that the model otherwise memorizes. The same cropper runs in `src/inference.py` so train and inference preprocessing match.
 
 **Transformer Encoder (Ablation)**
 ```
@@ -177,6 +214,8 @@ Linear(128, num_classes)
 | Training strategy | CNN state | Frozen vs Fine-tuned (last 2 layers) |
 | Temporal model | Sequence model | BiLSTM vs Transformer Encoder |
 | Augmentation impact | Augmentation | With vs Without augmentation |
+| Signer cropping | Preprocessing | Full frame vs MediaPipe Holistic crop |
+| Regularization recipe | Optimizer + dropout | Plain Adam (dropout 0.3) vs AdamW + label smoothing + train-time aug (dropout 0.5) |
 
 ---
 
@@ -194,6 +233,10 @@ Linear(128, num_classes)
 | scikit-learn | 1.3+ | Metrics, cross-validation |
 | matplotlib | 3.7+ | Visualization |
 | seaborn | 0.12+ | Confusion matrix heatmaps |
+| Pillow | 10.0+ | Arabic text rendering on video frames |
+| arabic-reshaper | 3.0+ | Arabic letter joining/shaping for correct display |
+| python-bidi | 0.6+ | Right-to-left text reordering for Arabic |
+| mediapipe | 0.10+ | Hand + upper-body landmark detection for SignerCropper |
 
 ### 5.2 Web & Deployment
 | Library | Purpose |
@@ -268,7 +311,9 @@ ArSL-Translator/
 |   |-- model.py                    # BiLSTM and Transformer model definitions
 |   |-- train.py                    # Training loop with K-fold CV
 |   |-- evaluate.py                 # Metrics, confusion matrix, ablation analysis
-|   |-- inference.py                # Single-sequence prediction utility
+|   |-- inference.py                # Single-sequence prediction utility + per-frame feature extraction
+|   |-- realtime.py                 # Real-time webcam prediction with Arabic text overlay
+|   |-- cropping.py                 # MediaPipe Holistic SignerCropper (anti-overfitting preprocessing)
 |   |-- utils.py                    # Shared helpers
 |
 |-- notebooks/
@@ -381,10 +426,12 @@ Each experiment reports: accuracy, F1-score, training time, and inference latenc
 **Risk**: 50-80 samples per sign from a single signer may cause overfitting to one person's signing style, hand shape, and appearance.
 
 **Mitigations**:
-- Aggressive data augmentation (crop, jitter, rotation) to introduce visual diversity
+- Frame-level data augmentation (crop, jitter, rotation) during feature extraction
+- Per-epoch train-time feature augmentation (Gaussian noise, temporal masking, frame dropout) to give the model fresh views every epoch without re-running the CNN
+- AdamW + label smoothing + dropout 0.5 + early-stopping `min_delta` regularization recipe
+- MediaPipe Holistic `SignerCropper` removes background entirely so the CNN cannot memorize the recording room/clothing
 - Varied backgrounds and lighting across recording sessions
 - 5-fold cross-validation for robust performance estimation
-- Normalize frame inputs to reduce signer-specific appearance bias
 - If accuracy is too low, prioritize collecting more samples for the worst-performing signs
 
 ### 10.2 Real-Time Inference Speed on CPU

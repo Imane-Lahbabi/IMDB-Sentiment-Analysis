@@ -1,0 +1,9 @@
+[
+  {
+    "experiment": "resnet18_bilstm",
+    "backbone": "resnet18",
+    "model_type": "bilstm",
+    "mean_accuracy": 0.9613861386138612,
+    "std_accuracy": 0.010571364605971604
+  }
+]

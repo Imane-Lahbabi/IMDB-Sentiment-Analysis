@@ -7,6 +7,7 @@ Usage:
 
 import argparse
 import os
+import sys
 import time
 
 import cv2
@@ -235,7 +236,7 @@ def collect_data(label, num_samples, output_dir="data/raw"):
 def main():
     parser = argparse.ArgumentParser(description="ArSL Data Collection")
     parser.add_argument(
-        "--label", type=str, required=True,
+        "--label", type=str, default=None,
         help="Sign label to record (e.g., 'hello', 'thank_you')",
     )
     parser.add_argument(
@@ -253,11 +254,16 @@ def main():
     args = parser.parse_args()
 
     if args.list_labels:
+        # Force UTF-8 output for Arabic characters on Windows
+        sys.stdout.reconfigure(encoding="utf-8")
         labels, _, _ = load_labels()
         print("Available labels:")
         for name, info in labels.items():
             print(f"  {name}: {info['arabic']} ({info['english']})")
         return
+
+    if args.label is None:
+        parser.error("--label is required when not using --list_labels")
 
     # Validate label
     labels, _, _ = load_labels()

@@ -22,7 +22,7 @@ from sklearn.metrics import (
 )
 from torch.utils.data import DataLoader, Subset
 
-from src.dataset import SignLanguageDataset, get_kfold_splits
+from src.dataset import SignLanguageDataset, get_holdout_split
 from src.model import create_model
 from src.train import evaluate as evaluate_model
 from src.utils import get_device, load_labels
@@ -151,10 +151,27 @@ def evaluate_full(
     model.load_state_dict(checkpoint["model_state_dict"])
     model = model.to(device)
 
-    # Evaluate on full dataset (or use last fold's val split)
-    criterion = torch.nn.CrossEntropyLoss()
-    dataloader = DataLoader(dataset, batch_size=32, shuffle=False, num_workers=0)
+    # Load the true held-out test indices saved by train.py.
+    # Fall back to recomputing the same stratified split if the file is missing
+    # (e.g., when evaluating a checkpoint from an older run).
+    test_indices_path = os.path.join(os.path.dirname(model_path), "test_indices.json")
+    if os.path.exists(test_indices_path):
+        with open(test_indices_path) as f:
+            test_indices = json.load(f)
+        print(f"Loaded held-out test indices from {test_indices_path}")
+    else:
+        print(
+            f"WARNING: {test_indices_path} not found. "
+            "Recomputing 15% holdout split — make sure this matches the split used during training."
+        )
+        _, test_indices = get_holdout_split(dataset, test_size=0.15, random_state=42)
 
+    test_subset = Subset(dataset, test_indices)
+
+    criterion = torch.nn.CrossEntropyLoss()
+    dataloader = DataLoader(test_subset, batch_size=32, shuffle=False, num_workers=0)
+
+    print(f"Evaluating on held-out test set ({len(test_indices)} samples)...")
     loss, accuracy, all_preds, all_labels = evaluate_model(
         model, dataloader, criterion, device
     )
@@ -237,7 +254,7 @@ def compare_ablations(results_dir="results"):
 
 def main():
     parser = argparse.ArgumentParser(description="ArSL Model Evaluation")
-    parser.add_argument("--model_path", type=str, required=True)
+    parser.add_argument("--model_path", type=str, default=None)
     parser.add_argument(
         "--backbone", type=str, default="resnet18",
         choices=["resnet18", "efficientnet"],
@@ -256,8 +273,12 @@ def main():
 
     if args.compare:
         compare_ablations(args.results_dir)
-    else:
-        evaluate_full(
+        return
+
+    if args.model_path is None:
+        parser.error("--model_path is required when not using --compare")
+
+    evaluate_full(
             model_path=args.model_path,
             backbone=args.backbone,
             model_type=args.model_type,

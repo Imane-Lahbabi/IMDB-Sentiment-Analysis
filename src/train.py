@@ -18,7 +18,7 @@ from torch.utils.data import DataLoader, Subset
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
-from src.dataset import SignLanguageDataset, get_kfold_splits
+from src.dataset import SignLanguageDataset, get_holdout_split, get_kfold_splits
 from src.model import create_model
 from src.utils import get_device
 
@@ -101,6 +101,7 @@ def train_fold(
     patience,
     save_dir,
     writer,
+    min_delta=0.002,
 ):
     """Train a single fold with early stopping.
 
@@ -133,8 +134,8 @@ def train_fold(
         )
         writer.add_scalar(f"fold_{fold_idx}/lr", current_lr, epoch)
 
-        # Early stopping check
-        if val_acc > best_val_acc:
+        # Early stopping check (with min_delta to ignore noisy gains)
+        if val_acc > best_val_acc + min_delta:
             best_val_acc = val_acc
             best_epoch = epoch
             patience_counter = 0
@@ -180,6 +181,10 @@ def run_training(
     n_folds=5,
     save_dir="models",
     features_dir=None,
+    weight_decay=1e-4,
+    label_smoothing=0.1,
+    min_delta=0.002,
+    train_augment=True,
 ):
     """Run full K-fold cross-validation training.
 
@@ -199,6 +204,10 @@ def run_training(
     print(f"Backbone: {backbone} | Model: {model_type}")
     print(f"Epochs: {num_epochs} | Batch: {batch_size} | LR: {lr}")
     print(f"Folds: {n_folds} | Patience: {patience}")
+    print(
+        f"WeightDecay: {weight_decay} | LabelSmoothing: {label_smoothing} | "
+        f"MinDelta: {min_delta} | TrainAugment: {train_augment}"
+    )
     print()
 
     if features_dir is None:
@@ -206,14 +215,28 @@ def run_training(
 
     feature_dim = FEATURE_DIMS[backbone]
 
-    # Load full dataset
-    dataset = SignLanguageDataset(features_dir)
+    # Two dataset views: augmented for training, plain for validation.
+    # Same files, same indices — augmentation is toggled per Subset below.
+    train_dataset = SignLanguageDataset(features_dir, train_augment=train_augment)
+    val_dataset = SignLanguageDataset(features_dir, train_augment=False)
+    dataset = val_dataset  # for stats and split generation
     num_classes = len(set(dataset.get_labels()))
     print(f"Dataset: {len(dataset)} samples, {num_classes} classes")
     print(f"Class distribution: {dataset.get_class_counts()}")
     print()
 
+    # Carve out a held-out test set BEFORE any k-fold loop.
+    # These indices are never used for training or val set selection.
+    trainval_indices, test_indices = get_holdout_split(dataset, test_size=0.15, random_state=42)
+    print(f"Hold-out split: {len(trainval_indices)} trainval / {len(test_indices)} test")
+    print()
+
     os.makedirs(save_dir, exist_ok=True)
+
+    # Persist the test indices so evaluate.py can load the same hold-out set.
+    test_indices_path = os.path.join(save_dir, "test_indices.json")
+    with open(test_indices_path, "w") as f:
+        json.dump(test_indices, f)
 
     # TensorBoard writer
     run_name = f"{backbone}_{model_type}_{time.strftime('%Y%m%d_%H%M%S')}"
@@ -231,22 +254,31 @@ def run_training(
         "patience": patience,
         "n_folds": n_folds,
         "dataset_size": len(dataset),
+        "trainval_size": len(trainval_indices),
+        "test_size": len(test_indices),
+        "weight_decay": weight_decay,
+        "label_smoothing": label_smoothing,
+        "min_delta": min_delta,
+        "train_augment": train_augment,
+        "features_dir": features_dir,
     }
     config_path = os.path.join(save_dir, "training_config.json")
     with open(config_path, "w") as f:
         json.dump(config, f, indent=2)
 
-    # K-fold cross-validation
+    # K-fold cross-validation — runs ONLY on the trainval portion.
     fold_results = []
 
     for fold_idx, (train_indices, val_indices) in enumerate(
-        get_kfold_splits(dataset, n_splits=n_folds)
+        get_kfold_splits(dataset, n_splits=n_folds, indices=trainval_indices)
     ):
         print(f"=== Fold {fold_idx + 1}/{n_folds} ===")
         print(f"  Train: {len(train_indices)} | Val: {len(val_indices)}")
 
-        train_subset = Subset(dataset, train_indices)
-        val_subset = Subset(dataset, val_indices)
+        # Train uses the augmented view; val uses the plain view.
+        # Same indices because both datasets enumerate the same files.
+        train_subset = Subset(train_dataset, train_indices)
+        val_subset = Subset(val_dataset, val_indices)
 
         train_loader = DataLoader(
             train_subset, batch_size=batch_size, shuffle=True, num_workers=0
@@ -259,8 +291,10 @@ def run_training(
         model = create_model(model_type, feature_dim, num_classes)
         model = model.to(device)
 
-        criterion = nn.CrossEntropyLoss()
-        optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+        criterion = nn.CrossEntropyLoss(label_smoothing=label_smoothing)
+        optimizer = torch.optim.AdamW(
+            model.parameters(), lr=lr, weight_decay=weight_decay
+        )
         scheduler = ReduceLROnPlateau(
             optimizer, mode="min", factor=0.5, patience=5, min_lr=1e-6
         )
@@ -278,6 +312,7 @@ def run_training(
             patience=patience,
             save_dir=save_dir,
             writer=writer,
+            min_delta=min_delta,
         )
         fold_results.append(result)
         print()
@@ -325,6 +360,17 @@ def main():
     parser.add_argument("--n_folds", type=int, default=5)
     parser.add_argument("--save_dir", type=str, default="models")
     parser.add_argument("--features_dir", type=str, default=None)
+    parser.add_argument("--weight_decay", type=float, default=1e-4)
+    parser.add_argument("--label_smoothing", type=float, default=0.1)
+    parser.add_argument("--min_delta", type=float, default=0.002)
+    parser.add_argument(
+        "--train_augment", action="store_true", default=True,
+        help="Apply train-time feature augmentation (default: True)",
+    )
+    parser.add_argument(
+        "--no_train_augment", dest="train_augment", action="store_false",
+        help="Disable train-time feature augmentation",
+    )
     args = parser.parse_args()
 
     run_training(
@@ -337,6 +383,10 @@ def main():
         n_folds=args.n_folds,
         save_dir=args.save_dir,
         features_dir=args.features_dir,
+        weight_decay=args.weight_decay,
+        label_smoothing=args.label_smoothing,
+        min_delta=args.min_delta,
+        train_augment=args.train_augment,
     )
 
 

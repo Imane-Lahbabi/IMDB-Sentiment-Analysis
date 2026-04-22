@@ -23,7 +23,7 @@ class BiLSTMClassifier(nn.Module):
         -> Linear(128, num_classes)
     """
 
-    def __init__(self, input_dim, num_classes, hidden_dim=128, num_layers=2, dropout=0.3):
+    def __init__(self, input_dim, num_classes, hidden_dim=128, num_layers=2, dropout=0.5):
         super().__init__()
         self.hidden_dim = hidden_dim
         self.num_layers = num_layers

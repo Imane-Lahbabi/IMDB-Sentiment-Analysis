@@ -1,0 +1,43 @@
+{
+  "fold_results": [
+    {
+      "best_val_acc": 0.9752475247524752,
+      "best_epoch": 26
+    },
+    {
+      "best_val_acc": 0.9554455445544554,
+      "best_epoch": 29
+    },
+    {
+      "best_val_acc": 0.9702970297029703,
+      "best_epoch": 21
+    },
+    {
+      "best_val_acc": 0.9455445544554455,
+      "best_epoch": 16
+    },
+    {
+      "best_val_acc": 0.9603960396039604,
+      "best_epoch": 25
+    }
+  ],
+  "mean_accuracy": 0.9613861386138612,
+  "std_accuracy": 0.010571364605971604,
+  "config": {
+    "backbone": "resnet18",
+    "model_type": "bilstm",
+    "feature_dim": 512,
+    "num_classes": 16,
+    "num_epochs": 150,
+    "batch_size": 16,
+    "learning_rate": 0.0005,
+    "patience": 15,
+    "n_folds": 5,
+    "dataset_size": 1010,
+    "weight_decay": 0.0001,
+    "label_smoothing": 0.1,
+    "min_delta": 0.002,
+    "train_augment": true,
+    "features_dir": "data\\features\\resnet18"
+  }
+}

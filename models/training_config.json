@@ -1,0 +1,17 @@
+{
+  "backbone": "resnet18",
+  "model_type": "bilstm",
+  "feature_dim": 512,
+  "num_classes": 16,
+  "num_epochs": 150,
+  "batch_size": 16,
+  "learning_rate": 0.0005,
+  "patience": 15,
+  "n_folds": 5,
+  "dataset_size": 1010,
+  "weight_decay": 0.0001,
+  "label_smoothing": 0.1,
+  "min_delta": 0.002,
+  "train_augment": true,
+  "features_dir": "data\\features\\resnet18"
+}
